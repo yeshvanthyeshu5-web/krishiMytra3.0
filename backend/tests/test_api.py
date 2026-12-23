@@ -117,3 +117,32 @@ def test_profile_and_recommendation_require_sign_in():
     assert response.status_code == 401
     assert client.get("/api/profile").status_code == 401
     assert client.post("/api/chat", json={"message": "What fertilizer for rice?"}).status_code == 401
+
+
+def test_chat_returns_specific_intent_answers():
+    client = TestClient(app)
+    email = f"farmer-{uuid4()}@example.com"
+    signup = client.post(
+        "/api/auth/signup",
+        json={"name": "Chat Test Farmer", "email": email, "password": "fieldpass123"},
+    )
+    token = signup.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    irrigation = client.post(
+        "/api/chat",
+        headers=headers,
+        json={"message": "How should I irrigate rice during flowering?", "language": "en", "crop": "rice"},
+    )
+    assert irrigation.status_code == 200
+    assert "root-zone soil" in irrigation.json()["answer"]
+    assert "growth stage" in irrigation.json()["answer"]
+
+    unknown = client.post(
+        "/api/chat",
+        headers=headers,
+        json={"message": "Why is my tractor making a noise?", "language": "en", "crop": "rice"},
+    )
+    assert unknown.status_code == 200
+    assert "one specific detail" in unknown.json()["answer"]
+    assert "active crop is rice" in unknown.json()["answer"]

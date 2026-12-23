@@ -2,11 +2,9 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   ArrowRight,
   Bot,
-  Check,
   ChevronDown,
   CircleHelp,
   CloudSun,
-  Database,
   Globe2,
   Leaf,
   LoaderCircle,
@@ -28,6 +26,26 @@ type User = { name: string; email: string };
 type Dataset = { filename: string; rows: number; crop_count: number; crops: string[]; source: string };
 type CropRecommendation = { crop: string; score: number };
 type ChatMessage = { role: "farmer" | "assistant"; content: string };
+type Page = "dashboard" | "readings" | "weather" | "recommendations" | "finance" | "schemes" | "assistant";
+type CropFinance = { yieldKgHa: string; pricePerKg: string; costPerHa: string };
+type WeatherLocation = { name: string; country: string; latitude: number; longitude: number };
+type WeatherData = {
+  current?: {
+    temperature_2m?: number;
+    relative_humidity_2m?: number;
+    apparent_temperature?: number;
+    precipitation?: number;
+    weather_code?: number;
+    wind_speed_10m?: number;
+  };
+  daily?: {
+    time?: string[];
+    weather_code?: number[];
+    temperature_2m_max?: number[];
+    temperature_2m_min?: number[];
+    precipitation_probability_max?: number[];
+  };
+};
 type FarmContext = {
   country: string;
   region: string;
@@ -64,7 +82,7 @@ const farmerCopy: Record<Language, Copy> = {
     kgHa: "dataset scale",
     readingsBody: "Use recent soil-test results and local weather measurements. N, P, and K should use the same scale as the included dataset.",
     setupTitle: "Crop data included",
-    setupBody: "KrishiMytra comes with a trained crop recommender. No file upload or personal crop-history dataset is needed.",
+    setupBody: "KrishiMytra comes with a trained quantum-kernel crop recommender. No file upload or personal crop-history dataset is needed.",
     datasetLoading: "Bundled reference dataset · loading details",
     sourceLabel: "Dataset source:",
     sourceLoading: "bundled crop recommendation data",
@@ -101,7 +119,7 @@ const farmerCopy: Record<Language, Copy> = {
     kgHa: "डेटा पैमाना",
     readingsBody: "हाल की मिट्टी जांच और स्थानीय मौसम की माप का उपयोग करें। N, P और K के लिए शामिल डेटा वाला ही पैमाना रखें।",
     setupTitle: "फसल डेटा पहले से शामिल है",
-    setupBody: "KrishiMytra में फसल सुझाव मॉडल पहले से तैयार है। फ़ाइल अपलोड या आपके निजी फसल रिकॉर्ड की जरूरत नहीं है।",
+    setupBody: "KrishiMytra में क्वांटम-कर्नेल फसल सुझाव मॉडल पहले से तैयार है। फ़ाइल अपलोड या आपके निजी फसल रिकॉर्ड की जरूरत नहीं है।",
     datasetLoading: "शामिल संदर्भ डेटा · जानकारी लोड हो रही है",
     sourceLabel: "डेटा स्रोत:",
     sourceLoading: "शामिल फसल सुझाव डेटा",
@@ -138,7 +156,7 @@ const farmerCopy: Record<Language, Copy> = {
     kgHa: "ಡೇಟಾ ಮಾಪಕ",
     readingsBody: "ಇತ್ತೀಚಿನ ಮಣ್ಣು ಪರೀಕ್ಷೆ ಮತ್ತು ಸ್ಥಳೀಯ ಹವಾಮಾನ ಅಳತೆಗಳನ್ನು ಬಳಸಿ. N, P, K ಗೆ ಸೇರಿಸಲಾದ ಡೇಟಾದ ಅದೇ ಮಾಪಕವನ್ನು ಬಳಸಿ.",
     setupTitle: "ಬೆಳೆ ಡೇಟಾ ಈಗಾಗಲೇ ಸೇರಿಸಲಾಗಿದೆ",
-    setupBody: "KrishiMytraದಲ್ಲಿ ಬೆಳೆ ಸಲಹೆ ಮಾದರಿ ಸಿದ್ಧವಾಗಿದೆ. ಫೈಲ್ ಅಪ್‌ಲೋಡ್ ಅಥವಾ ನಿಮ್ಮ ವೈಯಕ್ತಿಕ ಬೆಳೆ ದಾಖಲೆಗಳ ಅಗತ್ಯವಿಲ್ಲ.",
+    setupBody: "KrishiMytraದಲ್ಲಿ ಕ್ವಾಂಟಮ್-ಕਰਨಲ್ ಬೆಳೆ ಸಲಹೆ ಮಾದರಿ ಸಿದ್ಧವಾಗಿದೆ. ಫೈಲ್ ಅಪ್‌ಲೋಡ್ ಅಥವಾ ನಿಮ್ಮ ವೈಯಕ್ತಿಕ ಬೆಳೆ ದಾಖಲೆಗಳ ಅಗತ್ಯವಿಲ್ಲ.",
     datasetLoading: "ಸೇರಿಸಿದ ಉಲ್ಲೇಖ ಡೇಟಾ · ವಿವರಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ",
     sourceLabel: "ಡೇಟಾ ಮೂಲ:",
     sourceLoading: "ಸೇರಿಸಿದ ಬೆಳೆ ಸಲಹೆ ಡೇಟಾ",
@@ -187,6 +205,54 @@ const fields = [
   { key: "rainfall", label: "rainfall", unit: "mm", min: 0, max: 1000, step: 1, initial: "" },
 ] as const;
 
+const governmentSchemes = [
+  {
+    name: "PM-KISAN",
+    category: "Income support",
+    overview: "Direct income support for eligible landholding farmer families through periodic instalments.",
+    benefits: "Eligible beneficiaries receive ₹6,000 per year in three instalments.",
+    eligibility: "Eligible landholding farmer families, subject to PM-KISAN exclusion categories and verification.",
+    documents: "Land records, Aadhaar, bank account and mobile number.",
+    link: "https://pmkisan.gov.in/",
+  },
+  {
+    name: "Pradhan Mantri Fasal Bima Yojana",
+    category: "Crop insurance",
+    overview: "Affordable crop insurance against non-preventable natural risks from pre-sowing to post-harvest.",
+    benefits: "Insurance support against eligible yield losses, with crop-specific notified coverage and premiums.",
+    eligibility: "Loanee and non-loanee farmers cultivating notified crops in notified areas.",
+    documents: "Aadhaar, bank details, land or tenancy records, sowing declaration and crop details.",
+    link: "https://pmfby.gov.in/",
+  },
+  {
+    name: "e-NAM",
+    category: "Market access",
+    overview: "A national electronic market platform linking participating APMC mandis for transparent online trading.",
+    benefits: "Online bidding, transparent price discovery and access to multiple participating markets.",
+    eligibility: "Farmers and traders in participating mandis; local mandi registration requirements apply.",
+    documents: "Identity proof, bank details and local mandi or trader/farmer registration documents.",
+    link: "https://enam.gov.in/web/",
+  },
+  {
+    name: "Soil Health Card Scheme",
+    category: "Soil testing",
+    overview: "Provides soil nutrient status and crop-wise soil-health recommendations based on field testing.",
+    benefits: "Periodic soil test results and nutrient-management guidance for participating fields.",
+    eligibility: "Farmers can request testing through participating government soil-testing channels.",
+    documents: "Farmer identity, Aadhaar, land/field details and state portal requirements.",
+    link: "https://soilhealth.dac.gov.in/",
+  },
+  {
+    name: "Kisan Credit Card",
+    category: "Farm credit",
+    overview: "Short-term institutional credit access for cultivation expenses and related farm needs.",
+    benefits: "Working-capital credit, applicable interest subvention/insurance features and flexible withdrawal terms.",
+    eligibility: "Farmers meeting participating bank eligibility rules; individual/joint cultivators and tenant cultivators may apply.",
+    documents: "Identity and address proof, land or lease records, photographs and bank application documents.",
+    link: "https://pmkisan.gov.in/KCC.aspx",
+  },
+];
+
 const initialReading = Object.fromEntries(fields.map((field) => [field.key, field.initial]));
 
 function formatApiError(detail: unknown, fallback: string): string {
@@ -228,11 +294,54 @@ function App() {
   const [chatInput, setChatInput] = useState("");
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatBusy, setChatBusy] = useState(false);
+  const [activePage, setActivePage] = useState<Page>("dashboard");
+  const [weatherQuery, setWeatherQuery] = useState("");
+  const [weatherLocation, setWeatherLocation] = useState<WeatherLocation | null>(null);
+  const [weather, setWeather] = useState<WeatherData | null>(null);
+  const [weatherBusy, setWeatherBusy] = useState(false);
+  const [weatherError, setWeatherError] = useState("");
+  const [savedLocations, setSavedLocations] = useState<WeatherLocation[]>(() => {
+    try { return JSON.parse(localStorage.getItem("krishimytra.weatherLocations") ?? "[]"); }
+    catch { return []; }
+  });
+  const defaultCrops = ["rice","maize","chickpea","kidneybeans","pigeonpeas","mothbeans","mungbean","blackgram","lentil","pomegranate","banana","mango","grapes","watermelon","muskmelon","apple","orange","papaya","coconut","cotton","jute","coffee"];
+  const [cropFinance, setCropFinance] = useState<Record<string, CropFinance>>(() =>
+    Object.fromEntries(defaultCrops.map((crop) => [crop, { yieldKgHa: "3000", pricePerKg: "20", costPerHa: "30000" }]))
+  );
   const t = { ...copy[language], ...farmerCopy[language] };
 
   useEffect(() => {
     localStorage.setItem("krishimytra.language", language);
   }, [language]);
+
+  function seedDemoFarmer() {
+    setReading({
+      N: "86",
+      P: "42",
+      K: "41",
+      temperature: "24.6",
+      humidity: "78",
+      ph: "6.5",
+      rainfall: "215",
+    });
+    setFarm({
+      country: "India",
+      region: "Maharashtra",
+      place: "Pune",
+      plotArea: "2.5",
+      plotUnit: "acre",
+    });
+    setRecommendations([
+      { crop: "rice", score: 0.91 },
+      { crop: "jute", score: 0.84 },
+      { crop: "papaya", score: 0.78 },
+    ]);
+    setSelectedCrop("rice");
+    setChatMessages([
+      { role: "assistant", content: "Welcome back. Your latest field readings are ready, and rice is currently the top suggested crop." },
+    ]);
+    setActivePage("dashboard");
+  }
 
   useEffect(() => {
     if (!token) {
@@ -244,6 +353,7 @@ function App() {
         if (!response.ok) throw new Error("expired session");
         const account = await response.json();
         setUser(account);
+        if (account.email === "demo@krishimytra.local") seedDemoFarmer();
         return fetch(`${API}/profile`, { headers: { Authorization: `Bearer ${token}` } });
       })
       .then(async (response) => {
@@ -287,6 +397,25 @@ function App() {
       setDataset(null);
       setRecommendations([]);
       setChatMessages([]);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : t.apiError);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function submitDemoLogin() {
+    setBusy("auth");
+    setMessage("");
+    try {
+      const response = await fetch(`${API}/auth/demo`, { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(formatApiError(result.detail, t.apiError));
+      sessionStorage.setItem(tokenKey, result.access_token);
+      setToken(result.access_token);
+      setUser(result.user);
+      setDataset(null);
+      seedDemoFarmer();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : t.apiError);
     } finally {
@@ -360,6 +489,92 @@ function App() {
     }
   }
 
+  async function loadWeather(location: WeatherLocation) {
+    setWeatherBusy(true);
+    setWeatherError("");
+    try {
+      const params = new URLSearchParams({
+        latitude: String(location.latitude),
+        longitude: String(location.longitude),
+        current: "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m",
+        daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+        timezone: "auto",
+        forecast_days: "5",
+      });
+      const response = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`);
+      if (!response.ok) throw new Error("Live weather could not be loaded.");
+      setWeather(await response.json());
+      setWeatherLocation(location);
+    } catch (error) {
+      setWeatherError(error instanceof Error ? error.message : "Live weather could not be loaded.");
+    } finally {
+      setWeatherBusy(false);
+    }
+  }
+
+  async function searchWeather(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const query = weatherQuery.trim();
+    if (!query) return;
+    setWeatherBusy(true);
+    setWeatherError("");
+    try {
+      const response = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=1&language=en&format=json`);
+      if (!response.ok) throw new Error("Location search failed.");
+      const result = await response.json();
+      const found = result.results?.[0];
+      if (!found) throw new Error("No matching location found.");
+      await loadWeather({ name: found.name, country: found.country ?? "", latitude: found.latitude, longitude: found.longitude });
+    } catch (error) {
+      setWeatherError(error instanceof Error ? error.message : "Location search failed.");
+      setWeatherBusy(false);
+    }
+  }
+
+  function saveWeatherLocation(location: WeatherLocation) {
+    setSavedLocations((current) => {
+      const next = [location, ...current.filter((item) => item.latitude !== location.latitude || item.longitude !== location.longitude)].slice(0, 5);
+      localStorage.setItem("krishimytra.weatherLocations", JSON.stringify(next));
+      return next;
+    });
+  }
+
+  function removeWeatherLocation(location: WeatherLocation) {
+    setSavedLocations((current) => {
+      const next = current.filter((item) => item.latitude !== location.latitude || item.longitude !== location.longitude);
+      localStorage.setItem("krishimytra.weatherLocations", JSON.stringify(next));
+      return next;
+    });
+  }
+
+  function useCurrentLocation() {
+    if (!navigator.geolocation) {
+      setWeatherError("Geolocation is not supported by this browser.");
+      return;
+    }
+    if (!window.isSecureContext) {
+      setWeatherError("Live location requires HTTPS or localhost. Open this site on localhost or a secure HTTPS address.");
+      return;
+    }
+    setWeatherBusy(true);
+    setWeatherError("");
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        void loadWeather({ name: "Current location", country: "", latitude: position.coords.latitude, longitude: position.coords.longitude });
+      },
+      (error) => {
+        const messages: Record<number, string> = {
+          1: "Location permission was denied. Allow location access for this site in browser settings.",
+          2: "Your location is unavailable. Check device location services and try again.",
+          3: "Location request timed out. Move to an area with better signal and try again.",
+        };
+        setWeatherError(messages[error.code] ?? "Location permission or availability could not be determined.");
+        setWeatherBusy(false);
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 300000 },
+    );
+  }
+
   function signOut() {
     sessionStorage.removeItem(tokenKey);
     setToken("");
@@ -419,6 +634,11 @@ function App() {
                 {message && <div className="auth-error" role="alert">{message}</div>}
                 <button className="auth-submit" type="submit" disabled={busy === "auth"}>{busy === "auth" ? <LoaderCircle className="spin" size={17} /> : <>{authMode === "login" ? t.continue : t.create}<ArrowRight size={17} /></>}</button>
               </form>
+              {authMode === "login" && (
+                <button type="button" className="demo-login" onClick={() => void submitDemoLogin()} disabled={busy === "auth"}>
+                  <Sprout size={16} /> Explore with demo account <ArrowRight size={16} />
+                </button>
+              )}
               <div className="auth-switch">{authMode === "login" ? t.needAccount : t.haveAccount}<button type="button" onClick={() => { setAuthMode(authMode === "login" ? "signup" : "login"); setMessage(""); }}>{authMode === "login" ? t.signup : t.login}</button></div>
               <div className="privacy-note"><ShieldCheck size={14} /> {t.secure}</div>
             </div>
@@ -433,29 +653,77 @@ function App() {
     <div className="farmer-app">
       <header className="app-header">
         <a className="app-brand" href="#home" aria-label="KrishiMytra home"><span className="brand-mark"><Sprout size={19} /></span><span>Krishi<strong>Mytra</strong></span></a>
+        <nav className="app-nav" aria-label="Workspace pages">
+          {([
+            ["dashboard", "Overview"],
+            ["readings", "Field readings"],
+            ["weather", "Live weather"],
+            ["recommendations", "Results"],
+            ["finance", "Crop finance"],
+            ["schemes", "Government schemes"],
+            ["assistant", "Assistant"],
+          ] as [Page, string][]).map(([page, label]) => (
+            <button type="button" key={page} className={activePage === page ? "active" : ""} onClick={() => setActivePage(page)}>{label}</button>
+          ))}
+        </nav>
         <div className="header-right">{languagePicker}<span className="header-divider" /><div className="user-chip"><span className="user-avatar">{user.name.slice(0, 1).toUpperCase()}</span><span className="user-name">{user.name}</span></div><button className="logout-button" onClick={signOut} title={t.signOut} aria-label={t.signOut}><LogOut size={17} /></button></div>
       </header>
 
-      <main className="farmer-content" id="home">
-        <section className="farmer-heading">
+      <main className={`farmer-content ${activePage === "readings" ? "readings-page" : ""}`} id="home">
+        {activePage !== "readings" && <section className="farmer-heading">
           <div className="farmer-heading-copy"><span className="kicker"><MapPin size={13} /> {t.myFarm} <i>/</i> {t.fieldLabel}</span><h1>{t.greeting}</h1><p>{t.subtitle}</p></div>
           <div className="weather-stamp"><CloudSun size={20} /><span>{t.fieldLabel}</span><strong>7 <small>{t.featureList}</small></strong></div>
-        </section>
+        </section>}
 
         {message && <div className="notice" role="status"><span>{message}</span><button aria-label="Dismiss" onClick={() => setMessage("")}>×</button></div>}
 
-        <section className="farmer-grid">
-          <div className="left-column">
-            <section className="setup-panel setup-complete" aria-labelledby="setup-title">
-              <div className="step-heading"><span className="step-number">01</span><div><span className="step-label">{t.profile}</span><h2 id="setup-title">{t.setupTitle}</h2></div><span className="ready-icon"><Check size={15} /></span></div>
-              <p className="setup-description">{t.setupBody}</p>
-              <div className="dataset-summary"><div className="dataset-file"><Database size={19} /><div><strong>{dataset?.filename ?? "Crop_recommendation.csv"}</strong><span>{dataset ? `${dataset.rows.toLocaleString()} ${t.records} · ${dataset.crop_count} ${t.cropTypes}` : t.datasetLoading}</span></div></div><p className="dataset-source"><strong>{t.sourceLabel}</strong> {dataset?.source ?? t.sourceLoading}</p></div>
-            </section>
+        <section className={`farmer-grid ${activePage === "dashboard" ? "dashboard-grid" : ""} ${activePage === "readings" ? "readings-grid" : "page-grid"}`}>
+          {activePage === "dashboard" && (
+            <div className="overview-column">
+              <section className="overview-carousel" aria-label="Farm and field images">
+                <div className="overview-carousel-window">
+                  <div className="overview-carousel-track">
+                    {[0, 1].map((groupIndex) => (
+                      <div className="overview-carousel-group" key={`group-${groupIndex}`} aria-hidden={groupIndex === 1 ? "true" : undefined}>
+                        {[
+                          "https://images.unsplash.com/photo-1500937386664-56d1dfef3854?auto=format&fit=crop&w=640&q=82",
+                          "https://images.unsplash.com/photo-1473973266408-ed4e27abdd47?auto=format&fit=crop&w=640&q=82",
+                          "https://images.unsplash.com/photo-1523348837708-15d4a09cfac2?auto=format&fit=crop&w=640&q=82",
+                          "https://images.unsplash.com/photo-1495107334309-fcf20504a5ab?auto=format&fit=crop&w=640&q=82",
+                          "https://images.unsplash.com/photo-1464226184884-fa280b87c399?auto=format&fit=crop&w=640&q=82",
+                          "https://images.unsplash.com/photo-1574323347407-f5e1ad6d020b?auto=format&fit=crop&w=640&q=82",
+                        ].map((image, imageIndex) => <img src={image} alt={groupIndex === 0 ? `Farm field ${imageIndex + 1}` : ""} key={`${groupIndex}-${imageIndex}`} />)}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </section>
+              <section className="overview-field-panel" aria-labelledby="overview-field-title">
+                <div className="step-heading">
+                  <span className="step-number">01</span>
+                  <div><span className="step-label">{t.profile}</span><h2 id="overview-field-title">Field information</h2></div>
+                  <MapPin className="overview-heading-icon" size={20} />
+                </div>
+                <p>Keep your farm location and plot details ready for recommendations and assistant calculations.</p>
+                <div className="overview-field-grid">
+                  <div><span>Location</span><strong>{[farm.place, farm.region, farm.country].filter(Boolean).join(", ") || "Not added yet"}</strong></div>
+                  <div><span>Plot size</span><strong>{farm.plotArea ? `${farm.plotArea} ${farm.plotUnit}` : "Not added yet"}</strong></div>
+                  <div><span>Field readings</span><strong>{Object.values(reading).filter((value) => value !== "").length} of 7 entered</strong></div>
+                  <div><span>Recommendations</span><strong>{recommendations.length ? `${recommendations.length} crops ready` : "Not generated"}</strong></div>
+                </div>
+                {user.email === "demo@krishimytra.local" && (
+                  <div className="demo-farm-history" aria-label="Demo farmer activity">
+                    <div><span>Profile</span><strong>Established demo farm</strong><small>Updated today</small></div>
+                    <div><span>Recent activity</span><strong>Field readings reviewed</strong><small>Latest quantum crop check completed</small></div>
+                    <div><span>Planning</span><strong>Rice selected for review</strong><small>Finance and weather tools used</small></div>
+                  </div>
+                )}
+                <button type="button" className="overview-action" onClick={() => setActivePage("readings")}>Manage field details <ArrowRight size={16} /></button>
+              </section>
+            </div>
+          )}
 
-            <div className="local-data-note"><ShieldCheck size={16} /><span>{t.measurementsNote}</span></div>
-          </div>
-
-          <section className="measure-panel" aria-labelledby="readings-title">
+          {activePage === "readings" && <section className="measure-panel" aria-labelledby="readings-title">
             <div className="step-heading measure-heading"><span className="step-number">02</span><div><span className="step-label">{t.fieldLabel}</span><h2 id="readings-title">{t.readings}</h2></div><CloudSun className="measure-cloud" size={22} /></div>
             <p className="measure-description">{t.readingsBody}</p>
             <form onSubmit={(event) => void submitReadings(event)}>
@@ -478,16 +746,57 @@ function App() {
               </div>
               <div className="recommend-actions"><span>{t.datasetNote}</span><button className="recommend-button" disabled={busy !== null} type="submit">{busy === "recommend" ? <><LoaderCircle className="spin" size={17} /> {t.finding}</> : <>{recommendations.length ? t.update : t.getRecommendations}<ArrowRight size={17} /></>}</button></div>
             </form>
-          </section>
+          </section>}
         </section>
 
-        {recommendations.length > 0 && <section className="results-section" aria-live="polite">
+        {activePage === "weather" && (
+          <section className="weather-page" aria-labelledby="weather-title">
+            <div className="weather-page-heading"><span className="kicker"><CloudSun size={14} /> Live conditions</span><h2 id="weather-title">Weather management</h2><p>Search a location or use your current position. Weather is supplied live by Open-Meteo and is separate from model calibration.</p></div>
+            <form className="weather-search" onSubmit={(event) => void searchWeather(event)}>
+              <input value={weatherQuery} onChange={(event) => setWeatherQuery(event.target.value)} placeholder="Search city or town" aria-label="Search city or town" />
+              <button type="submit" disabled={weatherBusy}>Search</button>
+              <button type="button" onClick={useCurrentLocation} disabled={weatherBusy}>Use current location</button>
+            </form>
+            {weatherError && <div className="notice" role="alert"><span>{weatherError}</span></div>}
+            {weatherBusy && <div className="weather-loading"><LoaderCircle className="spin" size={18} /> Loading live weather…</div>}
+            {weatherLocation && weather && (
+              <div className="weather-dashboard">
+                <article className="weather-current">
+                  <div><span>Current conditions</span><h3>{weatherLocation.name}{weatherLocation.country ? `, ${weatherLocation.country}` : ""}</h3></div>
+                  <strong>{weather.current?.temperature_2m?.toFixed(1) ?? "—"}°C</strong>
+                  <div className="weather-current-meta">
+                    <span>Feels like {weather.current?.apparent_temperature?.toFixed(1) ?? "—"}°C</span>
+                    <span>Humidity {weather.current?.relative_humidity_2m ?? "—"}%</span>
+                    <span>Wind {weather.current?.wind_speed_10m?.toFixed(1) ?? "—"} km/h</span>
+                    <span>Rain {weather.current?.precipitation?.toFixed(1) ?? "—"} mm</span>
+                  </div>
+                  <div className="weather-actions">
+                    <button type="button" onClick={() => void loadWeather(weatherLocation)}>Refresh</button>
+                    <button type="button" onClick={() => saveWeatherLocation(weatherLocation)}>Save location</button>
+                  </div>
+                </article>
+                <div className="weather-forecast">
+                  {(weather.daily?.time ?? []).map((day, index) => (
+                    <article key={day}><span>{new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</span><strong>{weather.daily?.temperature_2m_max?.[index]?.toFixed(0)}° / {weather.daily?.temperature_2m_min?.[index]?.toFixed(0)}°</strong><small>Rain {weather.daily?.precipitation_probability_max?.[index] ?? "—"}%</small></article>
+                  ))}
+                </div>
+              </div>
+            )}
+            {savedLocations.length > 0 && (
+              <section className="saved-weather"><h3>Saved locations</h3><div>{savedLocations.map((location) => <article key={`${location.latitude}-${location.longitude}`}><button type="button" onClick={() => void loadWeather(location)}>{location.name}{location.country ? `, ${location.country}` : ""}</button><button type="button" className="remove-location" onClick={() => removeWeatherLocation(location)} aria-label={`Remove ${location.name}`}>×</button></article>)}</div></section>
+            )}
+          </section>
+        )}
+
+        {activePage === "recommendations" && recommendations.length > 0 && <section className="results-section" aria-live="polite">
           <div className="results-heading"><span className="step-number result-number"><Wheat size={17} /></span><div><span className="step-label">{t.basedOn}</span><h2>{t.getRecommendations}</h2></div></div>
           <div className="crop-results">{recommendations.map((item, index) => <article className={`crop-result crop-result-${index + 1}`} key={item.crop}><span className="crop-rank">0{index + 1}</span><span className="crop-icon"><Wheat size={20} /></span><div className="crop-info"><span>{t.cropNumber} {index + 1}</span><h3>{item.crop}</h3></div><div className="match-score"><strong>{Math.round(item.score * 100)}%</strong><span>{t.confidence}</span><i><b style={{ width: `${Math.min(item.score * 100, 100)}%` }} /></i></div></article>)}</div>
           <p className="result-disclaimer"><CircleHelp size={15} /> {t.modelNote}</p>
         </section>}
 
-        <section className="assistant-panel" aria-labelledby="assistant-title">
+        {activePage === "recommendations" && recommendations.length === 0 && <section className="page-empty"><Wheat size={28} /><h2>No recommendations yet</h2><p>Enter field readings and run the quantum recommender.</p><button type="button" onClick={() => setActivePage("readings")}>Go to field readings</button></section>}
+
+        {activePage === "assistant" && <section className="assistant-panel" aria-labelledby="assistant-title">
           <div className="assistant-intro">
             <span className="step-number assistant-icon"><Bot size={17} /></span>
             <div><span className="step-label">KRISHIMYTRA</span><h2 id="assistant-title">{t.chatbotTitle}</h2></div>
@@ -512,7 +821,76 @@ function App() {
               <form className="chat-form" onSubmit={(event) => void submitChat(event)}><input value={chatInput} onChange={(event) => setChatInput(event.target.value)} maxLength={1200} placeholder={t.chatbotPlaceholder} aria-label={t.chatbotPlaceholder} /><button type="submit" disabled={chatBusy || !chatInput.trim()} aria-label={t.chatbotSend} title={t.chatbotSend}><Send size={16} /></button></form>
             </div>
           </div>
-        </section>
+        </section>}
+
+        {activePage === "finance" && (
+          <section className="finance-page" aria-labelledby="finance-title">
+            <div className="management-heading">
+              <span className="kicker">Farm management / planning</span>
+              <h2 id="finance-title">Crop finance & profit/loss</h2>
+              <p>Illustrative planning values for all 22 dataset crops. Edit yield, price and cost assumptions per crop. Results are not forecasts or guaranteed returns.</p>
+            </div>
+            <div className="finance-summary">
+              <div><span>Plot size used</span><strong>{farm.plotArea ? `${farm.plotArea} ${farm.plotUnit}` : "Add plot size"}</strong></div>
+              <div><span>Area for estimates</span><strong>{farm.plotArea ? (farm.plotUnit === "acre" ? Number(farm.plotArea) * 0.404686 : Number(farm.plotArea)).toFixed(2) : "0"} ha</strong></div>
+              <div><span>Currency</span><strong>{currency || "INR"}</strong></div>
+            </div>
+            <div className="finance-table-wrap">
+              <table className="finance-table">
+                <thead>
+                  <tr><th>Crop</th><th>Yield kg/ha</th><th>Price {currency || "INR"}/kg</th><th>Cost {currency || "INR"}/ha</th><th>Gross</th><th>Cost</th><th>Net P/L</th><th>Status</th></tr>
+                </thead>
+                <tbody>
+                  {defaultCrops.map((crop) => {
+                    const values = cropFinance[crop] ?? { yieldKgHa: "3000", pricePerKg: "20", costPerHa: "30000" };
+                    const hectares = farm.plotArea ? (farm.plotUnit === "acre" ? Number(farm.plotArea) * 0.404686 : Number(farm.plotArea)) : 1;
+                    const gross = Number(values.yieldKgHa) * Number(values.pricePerKg) * hectares;
+                    const cost = Number(values.costPerHa) * hectares;
+                    const net = gross - cost;
+                    return (
+                      <tr key={crop}>
+                        <td><strong className="finance-crop">{crop}</strong></td>
+                        <td><input aria-label={`${crop} yield`} type="number" min="0" value={values.yieldKgHa} onChange={(event) => setCropFinance((current) => ({ ...current, [crop]: { ...values, yieldKgHa: event.target.value } }))} /></td>
+                        <td><input aria-label={`${crop} price`} type="number" min="0" value={values.pricePerKg} onChange={(event) => setCropFinance((current) => ({ ...current, [crop]: { ...values, pricePerKg: event.target.value } }))} /></td>
+                        <td><input aria-label={`${crop} cost`} type="number" min="0" value={values.costPerHa} onChange={(event) => setCropFinance((current) => ({ ...current, [crop]: { ...values, costPerHa: event.target.value } }))} /></td>
+                        <td>{gross.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
+                        <td>{cost.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
+                        <td className={net >= 0 ? "profit" : "loss"}>{net.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
+                        <td><span className={`finance-status ${net >= 0 ? "profit" : "loss"}`}>{net >= 0 ? "Profit" : "Loss"}</span></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="finance-disclaimer">Calculation: gross = entered yield × entered selling price × plot hectares; net = gross − entered production cost × plot hectares. Default values are sample planning assumptions, not market or agronomic estimates. Transport, tax, finance, spoilage, labour variation and subsidies are excluded unless entered into cost.</p>
+          </section>
+        )}
+
+        {activePage === "schemes" && (
+          <section className="schemes-page" aria-labelledby="schemes-title">
+            <div className="management-heading">
+              <span className="kicker">Government support</span>
+              <h2 id="schemes-title">Government schemes</h2>
+              <p>Official portals and concise overviews. Eligibility, benefits and application availability can change; verify the latest notification on the linked official website.</p>
+            </div>
+            <div className="scheme-grid">
+              {governmentSchemes.map((scheme) => (
+                <article className="scheme-card" key={scheme.name}>
+                  <div className="scheme-card-head"><span>{scheme.category}</span><ShieldCheck size={19} /></div>
+                  <h3>{scheme.name}</h3>
+                  <p className="scheme-overview">{scheme.overview}</p>
+                  <dl>
+                    <div><dt>Benefits</dt><dd>{scheme.benefits}</dd></div>
+                    <div><dt>Eligibility</dt><dd>{scheme.eligibility}</dd></div>
+                    <div><dt>Common documents</dt><dd>{scheme.documents}</dd></div>
+                  </dl>
+                  <a href={scheme.link} target="_blank" rel="noreferrer">Open official portal / registration <ArrowRight size={16} /></a>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
 
         <footer className="farmer-footer"><span>Krishi<strong>Mytra</strong> <i>·</i> {t.workspace}</span><span>{t.footer}</span></footer>
       </main>

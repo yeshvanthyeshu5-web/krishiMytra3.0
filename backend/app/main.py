@@ -8,14 +8,17 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import pandas as pd
+import numpy as np
+import pennylane as qml
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.preprocessing import MinMaxScaler
+from sklearn.svm import SVC
 
 FEATURES = ["N", "P", "K", "temperature", "humidity", "ph", "rainfall"]
 DATABASE_PATH = Path(os.getenv("TERRA_DATABASE_PATH", Path(__file__).with_name("terraqml.sqlite3")))
@@ -60,7 +63,7 @@ class FarmerReading(SoilReading):
     country: str = Field(default="", max_length=80)
     region: str = Field(default="", max_length=100)
     place: str = Field(default="", max_length=100)
-    plot_area: float | None = Field(default=None, gt=0, le=1_000_000)
+    plot_area: Optional[float] = Field(default=None, gt=0, le=1_000_000)
     plot_unit: str = Field(default="acre", pattern="^(acre|hectare)$")
 
 
@@ -72,11 +75,11 @@ class CropQuestion(BaseModel):
     country: str = Field(default="", max_length=80)
     region: str = Field(default="", max_length=100)
     place: str = Field(default="", max_length=100)
-    plot_area: float | None = Field(default=None, gt=0, le=1_000_000)
+    plot_area: Optional[float] = Field(default=None, gt=0, le=1_000_000)
     plot_unit: str = Field(default="acre", pattern="^(acre|hectare)$")
-    expected_yield_per_area: float | None = Field(default=None, ge=0, le=100_000)
-    selling_price_per_kg: float | None = Field(default=None, ge=0, le=1_000_000)
-    production_cost_per_area: float | None = Field(default=None, ge=0, le=1_000_000_000)
+    expected_yield_per_area: Optional[float] = Field(default=None, ge=0, le=100_000)
+    selling_price_per_kg: Optional[float] = Field(default=None, ge=0, le=1_000_000)
+    production_cost_per_area: Optional[float] = Field(default=None, ge=0, le=1_000_000_000)
     currency: str = Field(default="", max_length=12)
 
 
@@ -103,7 +106,45 @@ def initialize_database() -> None:
 initialize_database()
 
 
-def load_crop_recommender() -> tuple[RandomForestClassifier, dict[str, Any]]:
+class QuantumCropKernelModel:
+    def __init__(self) -> None:
+        self.scaler = MinMaxScaler(feature_range=(0.0, float(np.pi)))
+        self.device = qml.device("default.qubit", wires=len(FEATURES))
+
+        @qml.qnode(self.device)
+        def quantum_state(features):
+            for wire, angle in enumerate(features):
+                qml.RY(angle, wires=wire)
+            for wire in range(len(FEATURES) - 1):
+                qml.CNOT(wires=[wire, wire + 1])
+            qml.CNOT(wires=[len(FEATURES) - 1, 0])
+            return qml.state()
+
+        self.quantum_state = quantum_state
+
+    def _states(self, features: np.ndarray) -> np.ndarray:
+        scaled = self.scaler.transform(features)
+        return np.asarray([self.quantum_state(row) for row in scaled], dtype=np.complex128)
+
+    def fit(self, features: pd.DataFrame, labels: pd.Series) -> None:
+        values = features[FEATURES].to_numpy(dtype=float)
+        self.scaler.fit(values)
+        states = self._states(values)
+        kernel = np.abs(states @ states.conj().T) ** 2
+        self.training_states = states
+        self.labels = labels.astype(str).to_numpy()
+        self.classes = np.asarray(sorted(set(self.labels)))
+        self.svc = SVC(kernel="precomputed", probability=True, decision_function_shape="ovo")
+        self.svc.fit(kernel, self.labels)
+
+    def predict_proba(self, features: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        values = features[FEATURES].to_numpy(dtype=float)
+        states = self._states(values)
+        kernel = np.abs(states @ self.training_states.conj().T) ** 2
+        return self.svc.classes_, self.svc.predict_proba(kernel)
+
+
+def load_crop_recommender() -> tuple[QuantumCropKernelModel, dict[str, Any]]:
     if not DATASET_PATH.is_file():
         raise RuntimeError(f"Bundled crop dataset not found: {DATASET_PATH}")
     frame = pd.read_csv(DATASET_PATH)
@@ -111,13 +152,7 @@ def load_crop_recommender() -> tuple[RandomForestClassifier, dict[str, Any]]:
     if not required_columns.issubset(frame.columns):
         raise RuntimeError("Bundled crop dataset is missing required feature or label columns.")
     frame = frame.dropna(subset=[*FEATURES, "label"])
-    model = RandomForestClassifier(
-        n_estimators=300,
-        min_samples_leaf=2,
-        class_weight="balanced_subsample",
-        random_state=42,
-        n_jobs=-1,
-    )
+    model = QuantumCropKernelModel()
     model.fit(frame[FEATURES], frame["label"].astype(str))
     dataset_info = {
         "filename": DATASET_PATH.name,
@@ -139,7 +174,7 @@ def normalize_email(email: str) -> str:
     return normalized
 
 
-def hash_password(password: str, salt: bytes | None = None) -> str:
+def hash_password(password: str, salt: Optional[bytes] = None) -> str:
     salt = salt or os.urandom(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 310_000)
     return f"{salt.hex()}${digest.hex()}"
@@ -155,6 +190,23 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
+DEMO_EMAIL = "demo@krishimytra.local"
+DEMO_PASSWORD = "demo1234"
+
+
+def ensure_demo_account() -> None:
+    with connect_database() as connection:
+        row = connection.execute("SELECT id FROM users WHERE email = ?", (DEMO_EMAIL,)).fetchone()
+        if row is None:
+            connection.execute(
+                "INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                ("Demo Farmer", DEMO_EMAIL, hash_password(DEMO_PASSWORD), int(time.time())),
+            )
+
+
+ensure_demo_account()
+
+
 def create_token(user_id: int) -> str:
     payload = f"{user_id}:{int(time.time()) + TOKEN_LIFETIME_SECONDS}".encode()
     encoded = base64.urlsafe_b64encode(payload).decode().rstrip("=")
@@ -163,7 +215,7 @@ def create_token(user_id: int) -> str:
 
 
 def get_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer),
 ) -> dict[str, Any]:
     unauthorized = HTTPException(status_code=401, detail="Sign in to continue.")
     if credentials is None:
@@ -232,6 +284,18 @@ def login(request: LoginRequest) -> dict[str, Any]:
     return issue_auth_response(dict(row))
 
 
+@app.post("/api/auth/demo")
+def demo_login() -> dict[str, Any]:
+    ensure_demo_account()
+    with connect_database() as connection:
+        row = connection.execute(
+            "SELECT id, name, email, password_hash FROM users WHERE email = ?", (DEMO_EMAIL,)
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=500, detail="Demo account could not be prepared.")
+    return issue_auth_response(dict(row))
+
+
 @app.get("/api/auth/me")
 def current_account(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     return {"name": user["name"], "email": user["email"]}
@@ -247,10 +311,11 @@ def recommend(
     reading: FarmerReading, user: dict[str, Any] = Depends(get_current_user)
 ) -> dict[str, Any]:
     row = pd.DataFrame([reading.model_dump()], columns=FEATURES)
-    probabilities = crop_model.predict_proba(row)[0]
+    classes, probability_rows = crop_model.predict_proba(row)
+    probabilities = probability_rows[0]
     ranked_indices = probabilities.argsort()[::-1][:3]
     recommendations = [
-        {"crop": str(crop_model.classes_[index]), "score": float(probabilities[index])}
+        {"crop": str(classes[index]), "score": float(probabilities[index])}
         for index in ranked_indices
     ]
     return {
@@ -273,7 +338,7 @@ def crop_chat(
     message = question.message.casefold()
     lang = question.language
     requested_crop = question.crop.strip().casefold()
-    available_crops = {str(crop).casefold(): str(crop) for crop in crop_model.classes_}
+    available_crops = {str(crop).casefold(): str(crop) for crop in crop_model.classes}
     crop = available_crops.get(requested_crop)
     if crop is None and question.top_crops:
         crop = available_crops.get(question.top_crops[0].casefold())
@@ -393,14 +458,79 @@ def crop_chat(
     elif any(term in message for term in ("crop", "suitable", "recommend", "grow", "ಫಸಲು", "ಬೆಳೆ", "ಸೂಕ್ತ", "ಶಿಫಾರಸು", "फसल", "பயிர்")):
         crops = question.top_crops or ([crop] if crop else [])
         if crops:
-            answer = "Your current top model matches are " + ", ".join(crops[:3]) + ". They reflect the bundled dataset, not guaranteed yield."
+            crop_rows = pd.read_csv(DATASET_PATH)
+            summaries = []
+            for recommended_crop in crops[:3]:
+                rows = crop_rows[crop_rows["label"].astype(str).str.casefold() == str(recommended_crop).casefold()]
+                if not rows.empty:
+                    medians = {feature: float(rows[feature].median()) for feature in FEATURES}
+                    summaries.append(
+                        f"{recommended_crop}: dataset medians N={medians['N']:.0f}, P={medians['P']:.0f}, "
+                        f"K={medians['K']:.0f}, temperature={medians['temperature']:.1f} C, "
+                        f"humidity={medians['humidity']:.1f}%, pH={medians['ph']:.1f}, rainfall={medians['rainfall']:.1f} mm"
+                    )
+            answer = (
+                "Top current model matches: " + ", ".join(crops[:3]) + ". "
+                + ("Dataset reference profiles — " + "; ".join(summaries) + ". " if summaries else "")
+                + "These are rankings from the bundled reference dataset, not guaranteed yield or a planting recommendation."
+            )
         else:
             answer = "Enter all seven field measurements and request crop suggestions first. I can then explain the returned crop matches."
     else:
-        if lang == "hi":
-            answer = "मैं शामिल फसल डेटा के आधार पर फसल सुझाव, NPK डेटा संदर्भ और आपकी उपज/कीमत/लागत धारणाओं से ROI अनुमान में मदद कर सकता हूं। उर्वरक मात्रा, स्थानीय मौसम या उपज की गारंटी नहीं देता।"
-        elif lang == "kn":
-            answer = "ಸೇರಿಸಿದ ಬೆಳೆ ಡೇಟಾದ ಆಧಾರದಲ್ಲಿ ಬೆಳೆ ಹೊಂದಾಣಿಕೆ, NPK ಉಲ್ಲೇಖ ಮೌಲ್ಯಗಳು ಮತ್ತು ನಿಮ್ಮ ಇಳುವರಿ/ಬೆಲೆ/ವೆಚ್ಚದ ಅಂದಾಜುಗಳಿಂದ ROI ಲೆಕ್ಕಿಸಲು ಸಹಾಯ ಮಾಡಬಹುದು. ರಸಗೊಬ್ಬರದ ಪ್ರಮಾಣ, ಸ್ಥಳೀಯ ಹವಾಮಾನ ಅಥವಾ ಇಳುವರಿಯ ಖಾತರಿ ನೀಡಲು ಸಾಧ್ಯವಿಲ್ಲ."
+        crop_name = crop or (question.top_crops[0] if question.top_crops else "")
+        greeting = any(term in message for term in ("hello", "hi ", "hey", "namaste", "namaskar", "नमस्ते", "नमस्कार"))
+        irrigation_terms = ("irrigat", "water", "drip", "watering", "सिंचाई", "पानी", "నీరు", "ನೀರ")
+        pest_terms = ("pest", "disease", "insect", "fungus", "leaf spot", "blight", "कीट", "रोग", "ಕೀಟ", "ರೋಗ")
+        soil_terms = ("soil", "npk", "ph", "fertil", "nutrient", "मिट्टी", "मृदा", "ಮಣ್ಣು")
+        market_terms = ("market", "price", "sell", "mandi", "बाजार", "भाव", "ಮಾರುಕಟ್ಟೆ", "ಬೆಲೆ")
+        planting_terms = ("plant", "sow", "seed", "transplant", "spacing", "बुवाई", "बोए", "ಬಿತ್ತನೆ")
+        weather_terms = ("weather", "rain", "temperature", "humidity", "मौसम", "बारिश", "हवामान", "ಮಳೆ")
+        if greeting:
+            answer = ("Hello. " + (f"I can discuss {crop_name} or your current crop matches. " if crop_name else "I can discuss crop selection or field planning. ")
+                      + "Ask for a crop plan, irrigation, pest diagnosis, soil/NPK interpretation, market planning, weather, or ROI; include the crop and symptoms/values for a specific answer.")
+        elif any(term in message for term in irrigation_terms):
+            answer = (
+                f"{('For ' + crop_name + ', ' ) if crop_name else ''}irrigation should follow crop stage, soil moisture and local weather—not a fixed daily quantity. "
+                "Check the root-zone soil: irrigate when the permitted deficit is reached rather than watering by calendar alone; avoid standing water and wetting foliage in cool or humid conditions. "
+                "For drip, inspect emitter flow and clogging and keep the system's pressure and schedule within manufacturer/local guidance. "
+                "Share crop, growth stage, soil type and today's weather for a more specific schedule."
+            )
+        elif any(term in message for term in pest_terms):
+            answer = (
+                f"{('For ' + crop_name + ', ' ) if crop_name else ''}identify the affected plant part, symptom pattern, timing and whether the damage is clustered or spreading. "
+                "Check both leaf surfaces and stems, look for insects/frass/webbing or lesions, and isolate a clear photo or description. "
+                "Do not apply a pesticide without identifying the pest or disease; avoid blanket sprays, follow the approved label and local agricultural extension guidance, and wear required protective equipment."
+            )
+        elif any(term in message for term in soil_terms):
+            answer = (
+                f"{(crop_name + ': ' ) if crop_name else ''}Soil pH, N/P/K and texture need to be interpreted together. "
+                "A soil test is the specific basis for nutrient decisions; dataset N/P/K values are observed features and are not fertilizer doses. "
+                "Send your soil-test values, units and target crop, and I can explain whether values are low/high relative to the test report—but product and application rate should be confirmed locally."
+            )
+        elif any(term in message for term in market_terms):
+            answer = (
+                f"{('For ' + crop_name + ', ' ) if crop_name else ''}use recent mandi prices, grade/quality deductions, transport, storage and local demand—not this app's recommendation—as the selling basis. "
+                "Compare at least the nearest 2–3 markets and their arrival/price reports, and include losses, commissions and transport in net revenue. "
+                "Share crop, location and intended selling period for a structured market-check checklist."
+            )
+        elif any(term in message for term in planting_terms):
+            answer = (
+                f"{('For ' + crop_name + ', ' ) if crop_name else ''}a planting plan needs crop variety, local season/rainfall, soil type, irrigation availability and seed source. "
+                "I can give a checklist covering land preparation, seed treatment, spacing and irrigation timing, but sowing dates and varieties should be confirmed against the local extension calendar."
+            )
+        elif any(term in message for term in weather_terms):
+            location = ", ".join(part for part in (question.place, question.region, question.country) if part)
+            answer = (
+                f"{location + ': ' if location else ''}For field decisions, use the Live weather page for current temperature, humidity and rain forecast. "
+                "Weather data is not calibrated into the crop model; interpret it as operational context. "
+                "Share the exact location/date and whether you need irrigation, sowing or harvest guidance."
+            )
         else:
-            answer = "I can explain crop matches, show dataset NPK references, or estimate ROI from your yield, price, and cost assumptions. I cannot prescribe fertilizer doses or guarantee yield."
+            answer = (
+                f"I need one specific detail to answer accurately: \"{question.message}\". "
+                f"{('The active crop is ' + crop_name + '. ' ) if crop_name else 'Please name a crop. '}"
+                "Tell me the crop, growth stage/field condition, location (optional), and the exact desired outcome "
+                "(for example diagnosis, irrigation schedule, planting checklist, market comparison or ROI). "
+                "I will keep safety-critical agricultural advice general and recommend local extension confirmation."
+            )
     return {"answer": answer}

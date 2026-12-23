@@ -1,6 +1,6 @@
 # KrishiMytra Farmer Crop Advisor
 
-KrishiMytra is a multilingual crop suggestion app for farmers. It includes a crop dataset and trains one shared Random Forest recommender from it when the backend starts, so farmers only need to sign in and enter field measurements. No farmer CSV upload or model evaluation step is required.
+KrishiMytra is a multilingual crop suggestion app for farmers. It includes a crop dataset and trains one shared hybrid quantum-kernel recommender from it when the backend starts, so farmers only need to sign in and enter field measurements. No farmer CSV upload or model evaluation step is required.
 
 ## Run locally
 
@@ -41,7 +41,7 @@ The model returns the three most likely crop labels and their classifier probabi
 
 Accounts are stored in `backend/app/terraqml.sqlite3`; passwords are salted and hashed with PBKDF2-HMAC-SHA256. The frontend keeps the signed bearer token in session storage. The signing key defaults to a development-only value; set `TERRA_TOKEN_SECRET` to a long random secret before exposing the API beyond a trusted local machine. Set `TERRA_DATABASE_PATH` to choose another SQLite file.
 
-The bundled dataset and trained model are shared by all users. Field inputs are sent to the backend for prediction and are not written to a database. Account authentication remains required for profile and recommendation endpoints. Add production security, transport encryption, and operational controls before using the app with real farm data.
+The bundled dataset and trained quantum-kernel model are shared by all users. PennyLane simulates the 7-qubit quantum feature map and computes fidelities as the quantum kernel; a classical SVC consumes that kernel (the hybrid QSVC approach described for the project). Field inputs are sent to the backend for prediction and are not written to a database. Account authentication remains required for profile and recommendation endpoints. Add production security, transport encryption, and operational controls before using the app with real farm data.
 
 ## API
 

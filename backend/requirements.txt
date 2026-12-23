@@ -3,5 +3,7 @@ uvicorn[standard]>=0.30,<1
 pandas>=2.2,<4
 numpy>=1.26,<3
 scikit-learn>=1.5,<2
+pennylane>=0.38,<0.39
+autoray>=0.7,<0.8
 pytest>=8,<9
 httpx>=0.27,<1
